@@ -9,7 +9,7 @@ cd ~/DSERT-RoLL-3DOD/detection/output/det_model_cfgs || exit 1
 log_of() { grep -rlsE "EPOCH 20 EVALUATION|epoch_20" "$1" --include="*.txt" | xargs -r ls -t 2>/dev/null | head -1; }
 
 printf "%-34s %7s %7s %7s %7s %7s %7s %7s\n" RUN overall Clear Fog H_Rain H_Snow L_Rain L_Snow
-for d in dsert/lidar_only/* dsert/voxelnext/vnx_*_s[123]; do
+for d in dsert/lidar_only/* dsert/voxelnext/vnx_*_s[123] dsert/voxelnext_radar5/vnx5_*_s[123]; do
     case "$d" in *smoke*|*bad_heatmap*|*radar_e20_on_livox) continue;; esac
     f=$(log_of "$d"); [ -n "$f" ] || { printf "%-34s no log\n" "${d##*/}"; continue; }
     awk -v run="${d##*/}" '
