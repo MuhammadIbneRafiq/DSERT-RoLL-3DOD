@@ -61,6 +61,12 @@ def parse_config():
     parser.add_argument('--wandb_entity', type=str, default=None, help='wandb user or team (default: your account)')
     parser.add_argument('--skip_final_eval', action='store_true', default=False,
                         help='do not run the evaluation that follows training')
+    parser.add_argument('--input_channel_map', type=str, default=None,
+                        help='with --pretrained_model, when the model has a different number of input channels than '
+                             'the checkpoint: comma-separated, one entry per model input channel, giving the checkpoint '
+                             'input channel it copies, or -1 for zeros. E.g. a 4-channel LiDAR checkpoint '
+                             '[x,y,z,intensity] into a radar model [x,y,z,power,doppler]: 0,1,2,3,-1 (power reuses '
+                             'the intensity weights) or 0,1,2,-1,-1 (only x,y,z transfer)')
     parser.add_argument('--seed', type=int, default=None,
                         help='seed weight init, augmentation and the data order (cuDNN stays non-deterministic); '
                              'unset = unseeded, as in the earlier runs')
@@ -90,7 +96,37 @@ def make_grad_scaler():
     return torch.cuda.amp.GradScaler()
 
 
-def load_pretrained(model, filename, logger, fix_pretrained_weights=False, scope='all'):
+def parse_channel_map(text):
+    """'0,1,2,3,-1' -> [0, 1, 2, 3, -1], or None."""
+    if not text:
+        return None
+    cmap = [int(t) for t in str(text).split(',')]
+    assert all(c >= -1 for c in cmap), 'input_channel_map entries must be >= -1, got %s' % text
+    return cmap
+
+
+def map_input_channels(own, val, cmap):
+    """
+    Build a tensor shaped like `own` from checkpoint tensor `val` that differs from it only along its input-channel
+    axis: model channel i gets checkpoint channel cmap[i], or zeros for -1. Returns None when the shapes do not
+    differ in exactly one axis that matches the map (then the tensor is not an input layer and is left alone).
+    """
+    if own.dim() != val.dim():
+        return None
+    diff = [a for a in range(own.dim()) if own.shape[a] != val.shape[a]]
+    if len(diff) != 1:
+        return None
+    axis = diff[0]
+    if own.shape[axis] != len(cmap) or max(cmap) >= val.shape[axis]:
+        return None
+    out = torch.zeros_like(own, dtype=val.dtype, device=val.device)
+    for i, src in enumerate(cmap):
+        if src >= 0:
+            out.select(axis, i).copy_(val.select(axis, src))
+    return out
+
+
+def load_pretrained(model, filename, logger, fix_pretrained_weights=False, scope='all', channel_map=None):
     """
     Load matching weights from a checkpoint. Strips 'module.' (DDP) and 'lidar.' (CenterPointMM) prefixes so
     a CenterPointSingle checkpoint, a CenterPointMM checkpoint, and the LiDAR branch of CenterPointMM all
@@ -107,7 +143,7 @@ def load_pretrained(model, filename, logger, fix_pretrained_weights=False, scope
                 key = key[len(prefix):]
         return key
 
-    loaded, skipped_shape = {}, []
+    loaded, skipped_shape, mapped = {}, [], []
     for key, val in disk_state.items():
         k = key if key in own_state else strip(key)
         if k not in own_state:
@@ -115,12 +151,21 @@ def load_pretrained(model, filename, logger, fix_pretrained_weights=False, scope
         if scope == 'encoder' and not k.startswith(ENCODER_PREFIXES):
             continue
         if own_state[k].shape != val.shape:
-            skipped_shape.append(k)
-            continue
+            new = map_input_channels(own_state[k], val, channel_map) if channel_map else None
+            if new is None:
+                skipped_shape.append(k)
+                continue
+            mapped.append('%s %s -> %s, model channel <- checkpoint channel: %s'
+                          % (k, tuple(val.shape), tuple(new.shape), channel_map))
+            val = new
         loaded[k] = val
     if not loaded:
         raise RuntimeError('No parameter of %s matches the model (checkpoint keys look like %s)'
                            % (filename, list(disk_state)[:3]))
+    # A channel map that touched nothing means the first layer silently stayed at random init: stop instead.
+    if channel_map and not mapped:
+        raise RuntimeError('--input_channel_map %s given, but no checkpoint tensor differs from the model only in its '
+                           'input channels (shape mismatches: %s)' % (channel_map, skipped_shape))
     own_state.update(loaded)
     model.load_state_dict(own_state)
     if fix_pretrained_weights:
@@ -130,6 +175,8 @@ def load_pretrained(model, filename, logger, fix_pretrained_weights=False, scope
     missing = [k for k in own_state if k not in loaded]
     logger.info('==> Pretrained %s (scope=%s): loaded %d/%d tensors, %d shape mismatches, %d left at init'
                 % (filename, scope, len(loaded), len(own_state), len(skipped_shape), len(missing)))
+    for m in mapped:
+        logger.info('    input channels mapped: %s' % m)
     for k in skipped_shape:
         logger.info('    shape mismatch: %s' % k)
     for k in missing:
@@ -230,7 +277,10 @@ def main():
     
     if args.pretrained_model is not None:
         load_pretrained(getattr(model, 'lidar', model), args.pretrained_model, logger,
-                        fix_pretrained_weights=args.fix_pretrained_weights, scope=args.pretrained_scope)
+                        fix_pretrained_weights=args.fix_pretrained_weights, scope=args.pretrained_scope,
+                        channel_map=parse_channel_map(args.input_channel_map))
+    elif args.input_channel_map:
+        raise ValueError('--input_channel_map only applies with --pretrained_model')
 
     if args.ckpt is not None:
         # it, start_epoch = load_params_with_optimizer(model.lidar, args.ckpt, to_cpu=dist, optimizer=optimizer, logger=logger)

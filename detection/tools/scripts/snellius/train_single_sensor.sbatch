@@ -48,6 +48,9 @@ WANDB_PROJECT="${WANDB_PROJECT-dsert-single-sensor}"   # Weights & Biases projec
 SEED="${SEED:-}"                                 # integer = seeded run (init, augmentation, data order); empty = unseeded
 INPUT_FEATURE="${INPUT_FEATURE:-}"               # 4th point channel: empty = sensor default (radar doppler, LiDAR
                                                  # intensity) | none = zeros, x/y/z only | a stored field, e.g. power
+INPUT_CHANNEL_MAP="${INPUT_CHANNEL_MAP:-}"       # with PRETRAINED and a model with more input channels than the
+                                                 # checkpoint: e.g. 0,1,2,3,-1 (see train_mm.py --input_channel_map).
+                                                 # Contains commas: set it before sbatch, not inside --export=
 EXTRA_ARGS="${EXTRA_ARGS:-}"                     # anything else for train_mm.py (before --set)
 EXTRA_SETS="${EXTRA_SETS:-}"                     # extra config overrides "KEY value KEY value ...", added to --set.
                                                  # A value must not contain spaces. Values with commas cannot go
@@ -141,6 +144,7 @@ TRAIN_ARGS=(--launcher pytorch --cfg_file "$CFG" --extra_tag "$TAG" --workers "$
 [ "$COMPILE" = "1" ] && TRAIN_ARGS+=(--compile)
 [ -n "$EPOCHS" ] && TRAIN_ARGS+=(--epochs "$EPOCHS")
 [ -n "$PRETRAINED" ] && TRAIN_ARGS+=(--pretrained_model "$PRETRAINED" --pretrained_scope "$PRETRAINED_SCOPE")
+[ -n "$PRETRAINED" ] && [ -n "$INPUT_CHANNEL_MAP" ] && TRAIN_ARGS+=(--input_channel_map "$INPUT_CHANNEL_MAP")
 [ "$SKIP_EVAL" = "1" ] && TRAIN_ARGS+=(--skip_final_eval)
 [ -n "$SEED" ] && TRAIN_ARGS+=(--seed "$SEED")
 [ -n "$WANDB_PROJECT" ] && TRAIN_ARGS+=(--wandb_project "$WANDB_PROJECT")
