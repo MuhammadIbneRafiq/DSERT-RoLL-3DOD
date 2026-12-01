@@ -1,0 +1,70 @@
+{
+  "created": "2026-12-01T08:49:17",
+  "split": "train",
+  "train_frames_total": 16042,
+  "frames_sampled": {
+    "livox": 1000,
+    "radar": 1000
+  },
+  "sample_seed": 0,
+  "cfg_file": "cfgs/det_model_cfgs/dsert/voxelnext.yaml",
+  "point_cloud_range": [
+    0.0,
+    -75.19999694824219,
+    -2.0,
+    75.19999694824219,
+    75.19999694824219,
+    4.0
+  ],
+  "voxel_size": [
+    0.1,
+    0.1,
+    0.15
+  ],
+  "statistic": "over voxels of the per-voxel mean (what the first conv sees)",
+  "formula": "v' = (v - mean) / std * target_std + target_mean",
+  "livox_intensity": {
+    "n_voxels": 21410671,
+    "mean": 18.713889581236057,
+    "std": 23.927118359616284,
+    "min": 0.0,
+    "p1": 0.0,
+    "p5": 0.0,
+    "p50": 12.0,
+    "p95": 57.0,
+    "p99": 126.25,
+    "max": 255.0
+  },
+  "fields": {
+    "power": {
+      "n_voxels": 664524,
+      "mean": 2050.6557431726897,
+      "std": 3095.330986987114,
+      "min": 15.4,
+      "p1": 263.0,
+      "p5": 363.0,
+      "p50": 1131.0,
+      "p95": 6549.0,
+      "p99": 13595.0,
+      "max": 113751.0,
+      "target_mean": 18.713889581236057,
+      "target_std": 23.927118359616284,
+      "target": "livox intensity"
+    },
+    "doppler": {
+      "n_voxels": 664524,
+      "mean": -9.261375822007048,
+      "std": 6.303864751521505,
+      "min": -98.91790008544922,
+      "p1": -22.43316650390625,
+      "p5": -20.136857986450195,
+      "p50": -8.302038192749023,
+      "p95": 0.0,
+      "p99": 3.9743800163269043,
+      "max": 34.1355094909668,
+      "target_mean": 0.0,
+      "target_std": 1.0,
+      "target": "standardised"
+    }
+  }
+}

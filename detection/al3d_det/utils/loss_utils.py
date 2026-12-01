@@ -550,6 +550,26 @@ class FocalLossSparse(nn.Module):
         return self.neg_loss(out, target)
 
 
+_EMPTY_FRAME_WARNED = False
+
+
+def gather_frame_rows(output, batch_index, bs_idx, ind_b):
+    """
+    Rows ind_b of frame bs_idx's part of a sparse output (N x ...). A frame can reach the head with no voxels (all its
+    points left the voxel grid after augmentation); its targets then all have mask 0 (assign_target_of_single_head),
+    so zeros are returned in place of predictions that do not exist. OpenPCDet indexes the empty slice and crashes.
+    """
+    frame = output[batch_index == bs_idx]
+    if frame.shape[0] > 0:
+        return frame[ind_b]
+    global _EMPTY_FRAME_WARNED
+    if not _EMPTY_FRAME_WARNED:
+        _EMPTY_FRAME_WARNED = True
+        print('WARNING: a training frame has no voxels at the detection head; its boxes are left out of the '
+              'regression/IoU losses (warned once per process)', flush=True)
+    return output.new_zeros((ind_b.shape[0],) + tuple(output.shape[1:]))
+
+
 class RegLossSparse(nn.Module):
     """
     Refer to https://github.com/tianweiy/CenterPoint
@@ -571,8 +591,7 @@ class RegLossSparse(nn.Module):
         pred = []
         batch_size = mask.shape[0]
         for bs_idx in range(batch_size):
-            batch_inds = batch_index==bs_idx
-            pred.append(output[batch_inds][ind[bs_idx]])
+            pred.append(gather_frame_rows(output, batch_index, bs_idx, ind[bs_idx]))
         pred = torch.stack(pred)
 
         loss = _reg_loss(pred, target, mask)
@@ -599,9 +618,8 @@ class IouLossSparse(nn.Module):
 
         loss = 0
         for bs_idx in range(batch_size):
-            batch_inds = batch_index==bs_idx
-            pred = iou_pred[batch_inds][ind[bs_idx]][mask[bs_idx]]
-            pred_box = box_pred[batch_inds][ind[bs_idx]][mask[bs_idx]]
+            pred = gather_frame_rows(iou_pred, batch_index, bs_idx, ind[bs_idx])[mask[bs_idx]]
+            pred_box = gather_frame_rows(box_pred, batch_index, bs_idx, ind[bs_idx])[mask[bs_idx]]
             target = iou3d_nms_utils.boxes_aligned_iou3d_gpu(pred_box, box_gt[bs_idx])
             target = 2 * target - 1
             loss += F.l1_loss(pred, target, reduction='sum')
@@ -673,9 +691,8 @@ class IouRegLossSparse(nn.Module):
 
         loss = 0
         for bs_idx in range(batch_size):
-            batch_inds = batch_index==bs_idx
-            pred_box = box_pred[batch_inds][ind[bs_idx]]
-            iou = self.bbox3d_iou_func(pred_box[mask[bs_idx]], box_gt[bs_idx])
+            pred_box = gather_frame_rows(box_pred, batch_index, bs_idx, ind[bs_idx])
+            iou =self.bbox3d_iou_func(pred_box[mask[bs_idx]], box_gt[bs_idx])
             loss += (1. - iou).sum()
 
         loss =  loss / (mask.sum() + 1e-4)

@@ -75,7 +75,7 @@ def _matched_pairs(pred, mask, ind, box_gt, batch_index):
         m = mask[bs_idx]
         gt = box_gt[bs_idx]
         n = min(gt.shape[0], m.shape[0])
-        preds.append(pred[batch_index == bs_idx][ind[bs_idx]][m])
+        preds.append(loss_utils.gather_frame_rows(pred, batch_index, bs_idx, ind[bs_idx])[m])
         gts.append(gt[:n][m[:n]])
     return preds, gts
 
