@@ -1,6 +1,9 @@
 DATASET: 'DSERTTrainingDataset'
 DATA_PATH: '../data/dsert-roll'
 PROCESSED_DATA_TAG: 'processed_data'
+# Re-pair the drives in dsert_dataset.LABEL_SYNC_FIXES whose released labels are one scan out of step with the
+# Livox files (GitHub issue Chohoonhee/DSERT-RoLL-3DOD#2). False = labels as released, as the paper evaluated.
+LABEL_SYNC_FIX: True
 
 # POINT_CLOUD_RANGE: [-75.2, -75.2, -2, 75.2, 75.2, 4]
 

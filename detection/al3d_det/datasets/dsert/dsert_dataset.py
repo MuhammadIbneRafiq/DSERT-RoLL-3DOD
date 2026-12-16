@@ -17,6 +17,63 @@ from al3d_det.datasets.augmentor.data_augmentor import DataAugmentor
 from al3d_det.datasets.augmentor.test_time_augmentor import TestTimeAugmentor
 
 
+# Known pairing errors in the released DSERT-RoLL label.pkl files. They are fixed when the infos are loaded, so every
+# job that builds a DSERT dataset (training, the evaluation after training, test.py, eval_epochs, finetune_from_best)
+# trains and scores on the corrected pairing. DATA_CONFIG.LABEL_SYNC_FIX: False turns it off, to reproduce numbers
+# computed on the data as released (the paper's numbers).
+#
+# Heavy_Rain/2025_07_16_15_04_01 (val only): GitHub issue Chohoonhee/DSERT-RoLL-3DOD#2. Every label's time_stamp is
+# one Livox scan (~100 ms) earlier than the Livox points it is paired with. Checked on all 190 drives with
+# tools/analysis/check_label_sync.py (2026-12-16): this drive +99.6 ms with the released pairing, +0.4 ms when scan s
+# goes with label s + 1; the other 189 drives -1.6 .. +1.4 ms. Box fit (check_label_sync_geometry.py): Livox points
+# inside boxes 23,003 as released, 45,573 shifted. Radar files have no timestamps; their box fit shows no one-frame
+# offset (5,856 vs 6,092 points, flat time sweep within the range of 5 normal drives that afternoon), so radar keeps
+# its released pairing with the label. Cameras and Ouster were not checked (no time field / not in the Kaggle copy).
+#
+# The fix keeps each frame's identity (sample_idx, frame_idx) and the files of the out-of-step sensors (`sensors`),
+# and takes the label content (LABEL_SYNC_KEYS) and the other sensors' files from frame s + shift. The drive's last
+# `shift` frames have no label left and are dropped. Model inputs for a shifted sensor are unchanged, so an old
+# result.pkl can be re-scored without new inference (tools/analysis/rescore_label_sync.py).
+# `released` fingerprints the broken file: if label.pkl no longer matches it (data re-released), loading stops rather
+# than shifting a corrected file a second time; re-run check_label_sync.py and update this table.
+LABEL_SYNC_FIXES = {
+    '2025_07_16_15_04_01': dict(
+        shift=1,
+        sensors=('livox_path',),
+        released=dict(frames=108, first_time_stamp=1752645846906001920, last_time_stamp=1752645857601168896),
+        issue='https://github.com/Chohoonhee/DSERT-RoLL-3DOD/issues/2',
+    ),
+}
+LABEL_SYNC_KEYS = ('annos', 'time_stamp', 'pose')
+
+
+def apply_label_sync_fix(drive, infos, fix, logger=None):
+    """infos: the drive's label.pkl 'info' list. Returns the re-paired list (len(infos) - shift frames)."""
+    shift, rel = fix['shift'], fix['released']
+    seen = dict(frames=len(infos), first_time_stamp=int(infos[0]['time_stamp']),
+                last_time_stamp=int(infos[-1]['time_stamp']))
+    mismatch = {k: (v, seen[k]) for k, v in rel.items() if v is not None and v != seen[k]}
+    if mismatch:
+        raise RuntimeError(
+            'LABEL_SYNC_FIXES[%s]: label.pkl is not the released file this fix was made for (expected vs found: %s). '
+            'If the data was re-released, check it with tools/analysis/check_label_sync.py and update or remove the '
+            'entry in dsert_dataset.py; set DATA_CONFIG.LABEL_SYNC_FIX False to load the labels as they are.'
+            % (drive, mismatch))
+    out = []
+    for s in range(len(infos) - shift):
+        new, src = copy.deepcopy(infos[s]), infos[s + shift]
+        for k in LABEL_SYNC_KEYS:
+            new[k] = copy.deepcopy(src[k])
+        for key in new['sensor']:
+            if key not in fix['sensors']:
+                new['sensor'][key] = src['sensor'][key]
+        out.append(new)
+    if logger is not None:
+        logger.info('LABEL_SYNC_FIX %s: %s files of frame s paired with the labels of frame s+%d (%s); %d -> %d frames'
+                    % (drive, ', '.join(fix['sensors']), shift, fix['issue'], len(infos), len(out)))
+    return out
+
+
 def project_livox_to_rgb_l(points_livox, K, T_livox_to_cam, image_shape_wh):
     """
     points_livox: (N,3) in Livox frame
@@ -119,6 +176,11 @@ class DSERTTrainingDataset(DatasetTemplate):
         self.logger.info('Loading DSERT dataset')
         dsert_infos = []
         num_skipped_infos = 0
+        sync_fix = self.dataset_cfg.get('LABEL_SYNC_FIX', True)
+        self.label_sync_applied = []        # drives re-paired by LABEL_SYNC_FIXES, reported with every evaluation
+        if not sync_fix:
+            self.logger.warning('LABEL_SYNC_FIX is off: labels are paired with sensor files as released, including the '
+                                'drives in LABEL_SYNC_FIXES that are known to be one scan out of step')
         for k in range(len(self.sample_sequence_list)):
             sequence_name = os.path.splitext(self.sample_sequence_list[k])[0]
             info_path = os.path.join(self.data_path, sequence_name, 'label.pkl')
@@ -128,6 +190,13 @@ class DSERTTrainingDataset(DatasetTemplate):
                 continue
             with open(info_path, 'rb') as f:
                 infos = pickle.load(f)
+
+            drive = os.path.basename(sequence_name)
+            if sync_fix and drive in LABEL_SYNC_FIXES:
+                infos['info'] = apply_label_sync_fix(drive, infos['info'], LABEL_SYNC_FIXES[drive], self.logger)
+                self.label_sync_applied.append(drive)
+                # sweeps (get_sweep_idxs) clamp to sequence_len - 1, which must not reach into the next drive
+                infos['meta'] = dict(infos['meta'], sequence_len=len(infos['info']))
 
             new_infos = []
             for i in range(len(infos['info'])):
@@ -146,6 +215,12 @@ class DSERTTrainingDataset(DatasetTemplate):
                 sampled_infos.append(self.infos[k])
             self.infos = sampled_infos
             self.logger.info('Total sampled samples for DSERT dataset: %d' % len(self.infos))
+
+    def label_sync_note(self):
+        if not self.dataset_cfg.get('LABEL_SYNC_FIX', True):
+            return 'label pairing: AS RELEASED (LABEL_SYNC_FIX False; known mis-paired drives not fixed)'
+        applied = getattr(self, 'label_sync_applied', [])
+        return 'label pairing: LABEL_SYNC_FIX on, re-paired drives in this split: %s' % (', '.join(applied) or 'none')
 
     def get_infos_and_points(self, idx_list):
         infos, points, points_radar = [], [], []
@@ -428,6 +503,7 @@ class DSERTTrainingDataset(DatasetTemplate):
             per_weather_seq_counts[w] = {seq: len(idxs) for seq, idxs in seq_map.items()}
 
         parts = []
+        parts.append(self.label_sync_note())
         parts.append('==== Overall ====')
         parts.append(format_block('overall', overall_dict, overall_N))
 
@@ -448,6 +524,7 @@ class DSERTTrainingDataset(DatasetTemplate):
         ap_result_str = '\n'.join(parts) + '\n'
 
         merged = {
+            'label_sync': self.label_sync_note(),
             'overall': overall_dict,
             'per_weather': per_weather,
             'per_light': per_light,
