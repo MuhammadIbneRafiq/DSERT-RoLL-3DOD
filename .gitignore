@@ -39,3 +39,5 @@ frame_inspector_output/
 visualizing_results/
 dsert_results_all/
 research_notes/
+# Kaggle runs pushed/downloaded by kaggle/kaggle_run.py
+kaggle/runs/
