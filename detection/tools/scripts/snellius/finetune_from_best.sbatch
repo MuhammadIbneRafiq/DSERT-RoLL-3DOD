@@ -31,6 +31,8 @@ set -euo pipefail
 REPO_ROOT="${REPO_ROOT:-$SLURM_SUBMIT_DIR}"
 export REPO_ROOT
 DATA_ROOT="${DATA_ROOT:?set DATA_ROOT}"
+SOURCE_DATA_ROOT="${SOURCE_DATA_ROOT:-$DATA_ROOT}"   # where the source sensor's epochs are evaluated (the doppler_comp
+                                                    # radar root holds no Livox files)
 SOURCE_TAG="${SOURCE_TAG:-livox_pretrain}"
 SOURCE_SENSOR="${SOURCE_SENSOR:-livox}"
 TARGET_TAG="${TARGET_TAG:-radar_ft_from_livox}"
@@ -54,7 +56,7 @@ if [ "$REUSE_BEST" = "1" ] && [ -f "$SOURCE_DIR/best_checkpoint.json" ]; then
 else
     # ---- 1) evaluate the pretraining checkpoints on val ---------------------------------------------------
     echo "==> [1/3] evaluating $SOURCE_TAG epochs $EVAL_LIST on val ($SOURCE_SENSOR)"
-    DATA_ROOT="$DATA_ROOT" TAG="$SOURCE_TAG" SENSOR="$SOURCE_SENSOR" EVAL_EPOCHS="$EVAL_LIST" CFG="$SOURCE_CFG" \
+    DATA_ROOT="$SOURCE_DATA_ROOT" TAG="$SOURCE_TAG" SENSOR="$SOURCE_SENSOR" EVAL_EPOCHS="$EVAL_LIST" CFG="$SOURCE_CFG" \
         INPUT_FEATURE= bash "$SNELLIUS_DIR/eval_epochs.sbatch"
 
     # ---- 2) pick the best -----------------------------------------------------------------------------------

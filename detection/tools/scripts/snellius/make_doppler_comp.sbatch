@@ -7,7 +7,10 @@
 #
 #   sbatch --export=ALL,DATA_ROOT=$HOME/data/dsert_roll,OUT_ROOT=$HOME/data/dsert_roll_dopcomp \
 #       detection/tools/scripts/snellius/make_doppler_comp.sbatch
-#   then train radar with DATA_ROOT=$OUT_ROOT INPUT_FEATURE=doppler_comp (train_single_sensor.sbatch)
+#   then train radar on the 5-channel setup (cfgs/det_model_cfgs/dsert/voxelnext_radar5.yaml, submit_radar5.sh) with
+#   SENSOR.FEATURE power+doppler_comp and a FEATURE_NORM file recomputed for it. Do NOT use INPUT_FEATURE=doppler_comp
+#   alone: it replaces the whole feature list (x, y, z, doppler_comp only: no power, no normalisation). The vnxc_*
+#   runs of 2026-12-16 were trained that way by mistake.
 #
 # Test on one drive first: add ,DRIVES=2025_04_15_07_10_51 (space-separated names) or ,SMALLEST=1 to --export.
 # The log has one line per drive (how many radar points read as standing still before (raw) and after) and ends with

@@ -1,0 +1,160 @@
+# HEDNet on DSERT-RoLL radar with 5 input channels: x, y, z, power, doppler_comp.
+# Doppler: ego-motion compensated Doppler (make_doppler_comp.sbatch; DATA_ROOT = that root). IDENTICAL to hednet.yaml except DATA_CONFIG.SENSOR; keep them in sync.
+#   power -> scaled to Livox intensity's mean/std PER POINT (HEDNet's DynamicVoxelVFE sees every point, not voxel
+#            means), i.e. to what the LiDAR intensity weights were trained on; doppler_comp -> standardised.
+# Constants: cfgs/det_dataset_cfgs/hednet_radar5c_norm.json (compute_channel_norm.py --statistic point --cfg_file
+# cfgs/det_model_cfgs/dsert/hednet.yaml). Both fields MUST be listed in it (a field it does not list stays unscaled).
+# Transfer (submit_radar5.sh MODEL=hednet): the VFE input is [x, y, z, power, doppler_comp, 3 cluster offsets, 3 voxel-centre
+# offsets] (11) vs LiDAR's [x, y, z, intensity, 6 offsets] (10), so the shared map is 0,1,2,3,-1,4,5,6,7,8,9: power
+# takes the intensity weights, doppler_comp starts at zero, the offset weights carry over. Train in fp32 (AMP=none).
+#
+# --- from hednet.yaml ---
+# HEDNet (NeurIPS 2023; DSERT-RoLL paper Table 4 has HEDNet rows for L and 4R) on one DSERT-RoLL point-cloud sensor.
+# Model settings follow the authors' tools/cfgs/hednet_models/hednet_1f_2x_waymo.yaml (github.com/zhanggang001/HEDNet,
+# commit 8694e7f; DSERT-RoLL is scored with the Waymo metric). The sensor is DATA_CONFIG.SENSOR.NAME
+# (livox | ouster | radar), as in voxelnext.yaml, so a Livox checkpoint loads into a radar run with --pretrained_model.
+#
+# Differences from the authors' Waymo config, on purpose:
+# - range: forward only, X [0, 76.8], Y [-76.8, 76.8], Z [-2, 4] (this repo's dsert_single_sensor.yaml range, as the
+#   CenterPoint runs use), with the authors' voxel size 0.08 x 0.08 x 0.15 -> grid 960 x 1920 x 40. HEDNet's DED layers
+#   need the stride-8 map divisible by 4 in X and Y, which the paper's X [0, 75.2] at 0.08 m is not (940 voxels).
+#   The evaluation range (norm(xy) < 70.5 m) lies inside it, so scoring is unchanged.
+# - augmentation, batch, epochs: the same as this repo's VoxelNeXt runs (no GT sampling, flip along x only, 1 GPU x 16,
+#   20 epochs; the authors train 24 epochs with GT sampling and switch augmentation off in the last epoch).
+# - input: x, y, z + the sensor's 4th channel as stored (LiDAR intensity, radar Doppler), as in voxelnext.yaml; the
+#   authors' tanh on Waymo intensity/elongation (POINTS_TANH_DIM) is a Waymo-loader setting and is not applied.
+# - optimiser: the authors' (adam_onecycle, LR 0.003, WD 0.05, pct_start 0.1, div_factor 100, grad clip 35). Their
+#   global batch is 8 GPUs x 2 = 16, the same as this batch, so the LR is not rescaled.
+# - precision: train in fp32 (AMP=none, submit_hednet.sh's default), as the authors do. With fp16 the loss went NaN
+#   right after the LR peak in both first runs.
+CLASS_NAMES: ['Vehicle', 'Pedestrian', 'Bike']
+
+DATA_CONFIG:
+    _BASE_CONFIG_: cfgs/det_dataset_cfgs/dsert_single_sensor.yaml
+
+    SENSOR:
+        NAME: radar
+        FEATURE: power+doppler_comp
+        FEATURE_NORM: cfgs/det_dataset_cfgs/hednet_radar5c_norm.json
+
+    POINT_CLOUD_RANGE: [0, -76.8, -2, 76.8, 76.8, 4]
+
+    DATA_PROCESSOR:
+        - NAME: mask_points_and_boxes_outside_range
+          REMOVE_OUTSIDE_BOXES: True
+          POINTS_KEY: points
+
+        - NAME: shuffle_points
+          SHUFFLE_ENABLED: {
+            'train': True,
+            'test': False
+          }
+          POINTS_KEY: points
+
+        # DynamicVoxelVFE voxelizes on the GPU; this only fixes the voxel grid (960 x 1920 x 40).
+        - NAME: transform_points_to_voxels_placeholder
+          VOXEL_SIZE: [0.08, 0.08, 0.15]
+
+MODEL:
+    NAME: HEDNetSingle
+    SECOND_STAGE: False
+
+    VFE:
+        NAME: DynamicVoxelVFE
+        WITH_DISTANCE: False
+        USE_ABSLOTE_XYZ: True
+        USE_NORM: True
+        NUM_FILTERS: [64, 64]
+
+    BACKBONE_3D:
+        NAME: HEDNet
+
+        SED_FEATURE_DIM: 64
+        SED_NUM_LAYERS: 2
+        SED_NUM_SBB: [2, 1, 1]
+        SED_DOWN_STRIDE: [1, 2, 2]
+        SED_DOWN_KERNEL_SIZE: [3, 3, 3]
+
+        DED_FEATURE_DIM: 128
+        DED_NUM_LAYERS: 4
+        DED_NUM_SBB: [2, 1, 1]
+        DED_DOWN_STRIDE: [1, 2, 2]
+
+    DENSE_HEAD:
+        NAME: HEDNetCenterHead
+        CLASS_AGNOSTIC: False
+
+        CLASS_NAMES_EACH_HEAD: [
+            ['Vehicle', 'Pedestrian', 'Bike']
+        ]
+
+        INPUT_FEATURES: 128
+        SHARED_CONV_CHANNEL: 64
+        USE_BIAS_BEFORE_NORM: False
+        NUM_HM_CONV: 2
+
+        BN_EPS: 0.001
+        BN_MOM: 0.01
+        SEPARATE_HEAD_CFG:
+            HEAD_ORDER: ['center', 'center_z', 'dim', 'rot']
+            HEAD_DICT: {
+              'center': {'out_channels': 2, 'num_conv': 2},
+              'center_z': {'out_channels': 1, 'num_conv': 2},
+              'dim': {'out_channels': 3, 'num_conv': 2},
+              'rot': {'out_channels': 2, 'num_conv': 2},
+              'iou': {'out_channels': 1, 'num_conv': 2},
+            }
+
+        TARGET_ASSIGNER_CONFIG:
+            FEATURE_MAP_STRIDE: 8
+            NUM_MAX_OBJS: 500
+            GAUSSIAN_OVERLAP: 0.1
+            MIN_RADIUS: 2
+
+        LOSS_CONFIG:
+            LOSS_WEIGHTS: {
+                'cls_weight': 1.0,
+                'loc_weight': 2.0,
+                'code_weights': [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+            }
+
+        POST_PROCESSING:
+            SCORE_THRESH: 0.1
+            POST_CENTER_LIMIT_RANGE: [-80, -80, -10.0, 80, 80, 10.0]
+            MAX_OBJ_PER_SAMPLE: 500
+            # score = heatmap^(1-r) * predicted_IoU^r per class (Vehicle, Pedestrian, Bike = the authors' Cyclist value)
+            USE_IOU_TO_RECTIFY_SCORE: True
+            IOU_RECTIFIER: [0.68, 0.71, 0.65]
+
+            NMS_CONFIG:
+                NMS_TYPE: class_specific_nms
+                NMS_THRESH: [0.75, 0.6, 0.55]
+                NMS_PRE_MAXSIZE: [4096, 4096, 4096]
+                NMS_POST_MAXSIZE: [500, 500, 500]
+
+    POST_PROCESSING:
+        RECALL_THRESH_LIST: [0.3, 0.5, 0.7]
+        SCORE_THRESH: 0.1
+        OUTPUT_RAW_SCORE: False
+        EVAL_METRIC: waymo
+
+OPTIMIZATION:
+    BATCH_SIZE_PER_GPU: 16
+    NUM_EPOCHS: 20
+
+    OPTIMIZER: adam_onecycle
+    LR: 0.003
+    WEIGHT_DECAY: 0.05
+    MOMENTUM: 0.9
+
+    MOMS: [0.95, 0.85]
+    PCT_START: 0.1
+    DIV_FACTOR: 100
+    DECAY_STEP_LIST: [35, 45]
+    LR_DECAY: 0.1
+    LR_CLIP: 0.0000001
+
+    LR_WARMUP: False
+    WARMUP_EPOCH: 1
+
+    GRAD_NORM_CLIP: 35

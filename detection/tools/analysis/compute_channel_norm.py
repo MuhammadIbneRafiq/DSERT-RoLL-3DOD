@@ -18,6 +18,16 @@ exactly the target mean and std on these frames (an affine map commutes with the
     cd detection/tools
     python analysis/compute_channel_norm.py --data_root $HOME/data/dsert_roll \
         --out cfgs/det_dataset_cfgs/dsert_radar5_norm.json
+
+Ego-motion compensated Doppler (radar root from make_doppler_comp.sbatch, which holds no Livox files): read Livox from
+the original root with --livox_data_root:
+
+    python analysis/compute_channel_norm.py --data_root $HOME/data/dsert_roll_dopcomp \
+        --livox_data_root $HOME/data/dsert_roll --radar_fields power+doppler_comp \
+        --out cfgs/det_dataset_cfgs/dsert_radar5c_norm.json
+
+HEDNet's first layer (DynamicVoxelVFE) sees every point, not the voxel mean: use --statistic point for it, with its
+config (--cfg_file cfgs/det_model_cfgs/dsert/hednet.yaml) and its own file (hednet_radar5[c]_norm.json).
 """
 import argparse
 import datetime
@@ -54,10 +64,10 @@ def describe(x):
             'max': float(x.max())}
 
 
-def collect(sensor, feature, args, logger):
+def collect(sensor, feature, args, logger, data_root):
     """Per-voxel feature means over a fixed random sample of train frames. (V, k), plus the frame count."""
     cfg_from_yaml_file(args.cfg_file, cfg)
-    sets = ['DATA_CONFIG.DATA_PATH', args.data_root, 'DATA_CONFIG.SENSOR.NAME', sensor,
+    sets = ['DATA_CONFIG.DATA_PATH', data_root, 'DATA_CONFIG.SENSOR.NAME', sensor,
             'DATA_CONFIG.SENSOR.FEATURE', feature, 'DATA_CONFIG.SENSOR.FEATURE_NORM', 'None']
     cfg_from_list(sets, cfg)
     voxel_size = np.asarray([p for p in cfg.DATA_CONFIG.DATA_PROCESSOR
@@ -71,7 +81,15 @@ def collect(sensor, feature, args, logger):
     out = []
     for k, i in enumerate(idxs):
         _, pts_list, _ = ds.get_infos_and_points([i])
-        out.append(voxel_means(pts_list[0][:-1], ds.point_cloud_range, voxel_size))   # [:-1] drops the sentinel
+        pts = pts_list[0][:-1]                                                        # [:-1] drops the sentinel
+        if args.statistic == 'point':                                                 # what a point-wise VFE sees
+            lo, hi = np.asarray(ds.point_cloud_range[:3]), np.asarray(ds.point_cloud_range[3:])
+            f = pts[np.all((pts[:, :3] >= lo) & (pts[:, :3] < hi), 1)][:, 3:]
+            if len(f) > args.max_points_per_frame:                                    # Livox: ~1e5 points a frame
+                f = f[rng.choice(len(f), size=args.max_points_per_frame, replace=False)]
+            out.append(f.astype(np.float64))
+        else:                                                                         # what a mean VFE sees
+            out.append(voxel_means(pts, ds.point_cloud_range, voxel_size))
         if (k + 1) % 100 == 0:
             logger.info('%s: %d / %d frames' % (sensor, k + 1, n))
     return np.concatenate(out), n, ds.point_cloud_range.tolist(), voxel_size.tolist(), len(ds.infos)
@@ -79,9 +97,15 @@ def collect(sensor, feature, args, logger):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--data_root', required=True)
+    ap.add_argument('--data_root', required=True, help='DSERT-RoLL root the radar fields are read from')
+    ap.add_argument('--livox_data_root', default=None,
+                    help='root the Livox intensity is read from (default: --data_root); needed for the doppler_comp root')
     ap.add_argument('--cfg_file', default='cfgs/det_model_cfgs/dsert/voxelnext.yaml',
                     help='model config whose range and voxel size the statistics use')
+    ap.add_argument('--statistic', choices=['voxel', 'point'], default='voxel',
+                    help='voxel: per-voxel mean (mean VFE: VoxelNeXt, CenterPoint); point: every point (HEDNet)')
+    ap.add_argument('--max_points_per_frame', type=int, default=20000,
+                    help='--statistic point: random points kept per frame (fixed seed), to bound memory')
     ap.add_argument('--radar_fields', default='power+doppler')
     ap.add_argument('--matched_field', default='power', help='radar field mapped to the Livox intensity scale')
     ap.add_argument('--num_frames', type=int, default=1000, help='random train frames per sensor (fixed seed)')
@@ -90,8 +114,9 @@ def main():
     args = ap.parse_args()
     logger = common_utils.create_logger()
 
-    livox, n_l, pc_range, voxel_size, n_train = collect('livox', 'intensity', args, logger)
-    radar, n_r, _, _, _ = collect('radar', args.radar_fields, args, logger)
+    livox, n_l, pc_range, voxel_size, n_train = collect('livox', 'intensity', args, logger, args.livox_data_root or args.data_root)
+    radar, n_r, _, _, n_train_r = collect('radar', args.radar_fields, args, logger, args.data_root)
+    assert n_train_r == n_train, 'Livox and radar roots have different train splits (%d vs %d frames)' % (n_train, n_train_r)
     fields = args.radar_fields.split('+')
     assert args.matched_field in fields, '--matched_field must be one of %s' % fields
 
@@ -99,7 +124,10 @@ def main():
     out = {'created': datetime.datetime.now().isoformat(timespec='seconds'),
            'split': 'train', 'train_frames_total': n_train, 'frames_sampled': {'livox': n_l, 'radar': n_r},
            'sample_seed': args.seed, 'cfg_file': args.cfg_file, 'point_cloud_range': pc_range,
-           'voxel_size': voxel_size, 'statistic': 'over voxels of the per-voxel mean (what the first conv sees)',
+           'data_root': {'radar': args.data_root, 'livox': args.livox_data_root or args.data_root},
+           'voxel_size': voxel_size, 'statistic_kind': args.statistic,
+           'statistic': ('over voxels of the per-voxel mean (what the first conv sees)' if args.statistic == 'voxel'
+                         else 'over points (what a point-wise VFE sees)'),
            'formula': "v' = (v - mean) / std * target_std + target_mean",
            'livox_intensity': intensity, 'fields': {}}
     for j, f in enumerate(fields):
