@@ -1,4 +1,4 @@
-"""Run a local notebook (or .py script) on Kaggle with the user's datasets attached, wait, download the output.
+﻿"""Run a local notebook (or .py script) on Kaggle with the user's datasets attached, wait, download the output.
 
     python kaggle/kaggle_run.py frame_pictures.ipynb                 # CPU
     python kaggle/kaggle_run.py frame_pictures.ipynb --gpu           # GPU T4 x2
@@ -14,7 +14,8 @@ import argparse, json, os, re, shutil, subprocess, sys, time
 
 USER = "muhammadibnerafiq"
 DATASETS = [                                    # mounted under /kaggle/input/datasets/<user>/<slug>/
-    f"{USER}/vnx-desert-roll-main-results",     # run folders + result.pkl (RESULTS_DIR)
+    f"{USER}/vnx-compensated-all-results",      # new runs: compensated Doppler + label sync fix (RESULTS_DIR)
+    f"{USER}/vnx-desert-roll-main-results",     # old runs, for the old-vs-new table (OLD_RESULTS_DIR)
     f"{USER}/all-dsert-roll",                   # DSERT-RoLL processed data (DATA_DIR)
 ]
 HERE = os.path.dirname(os.path.abspath(__file__))

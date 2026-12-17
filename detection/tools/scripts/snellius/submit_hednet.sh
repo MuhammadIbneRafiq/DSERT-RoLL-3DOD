@@ -16,7 +16,10 @@
 #   DATA_ROOT=$HOME/data/dsert_roll bash detection/tools/scripts/snellius/submit_hednet.sh          # 9 full runs
 #   ONLY="livox radar" SEEDS="2" ...                                                               # a subset
 #
-# Other settings pass through to train_single_sensor.sbatch (AMP, COMPILE, PRETRAINED_SCOPE, INPUT_FEATURE, ...).
+# Other settings pass through to train_single_sensor.sbatch (COMPILE, PRETRAINED_SCOPE, INPUT_FEATURE, ...).
+# AMP defaults to none here (full fp32, TF32 matmuls), as the authors train HEDNet (their train.py uses mixed precision
+# only with --use_amp, which their configs and README do not set). The first hed_*_s1 runs used the job scripts' fp16
+# default: the loss went NaN right after the LR peak (step 2560 LiDAR, 5215 radar) and both scored AP 0.
 # TIME / FT_TIME: per-job time limits. Snellius reserves time limit x 192 SBU/h per running job and returns what is
 # unused; a run that times out resumes from its newest checkpoint when resubmitted with the same tag.
 
@@ -26,6 +29,7 @@ SNELLIUS_DIR="$REPO_ROOT/detection/tools/scripts/snellius"
 [ -f "$SNELLIUS_DIR/train_single_sensor.sbatch" ] || { echo "Run from the repository root" >&2; exit 1; }
 : "${DATA_ROOT:?set DATA_ROOT to the DSERT-RoLL root}"
 export DATA_ROOT REPO_ROOT
+export AMP="${AMP:-none}"
 
 CFG=cfgs/det_model_cfgs/dsert/hednet.yaml
 ONLY="${ONLY:-livox radar ft}"
@@ -40,6 +44,7 @@ fi
 FT_TIME="${FT_TIME:-14:00:00}"   # the fine-tune job first evaluates hed_livox_sN epochs 16-20, then trains
 
 want() { [[ " $ONLY " == *" $1 "* ]]; }
+echo "==> mixed precision: AMP=$AMP"
 
 for s in $SEEDS; do
     livox_tag="hed_livox_s$s" radar_tag="hed_radar_s$s" ft_tag="hed_radar_ft_from_livox_s$s"

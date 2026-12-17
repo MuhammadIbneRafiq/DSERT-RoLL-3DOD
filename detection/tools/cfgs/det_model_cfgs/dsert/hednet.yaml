@@ -14,6 +14,8 @@
 #   authors' tanh on Waymo intensity/elongation (POINTS_TANH_DIM) is a Waymo-loader setting and is not applied.
 # - optimiser: the authors' (adam_onecycle, LR 0.003, WD 0.05, pct_start 0.1, div_factor 100, grad clip 35). Their
 #   global batch is 8 GPUs x 2 = 16, the same as this batch, so the LR is not rescaled.
+# - precision: train in fp32 (AMP=none, submit_hednet.sh's default), as the authors do. With fp16 the loss went NaN
+#   right after the LR peak in both first runs.
 CLASS_NAMES: ['Vehicle', 'Pedestrian', 'Bike']
 
 DATA_CONFIG:

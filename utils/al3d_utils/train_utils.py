@@ -34,6 +34,15 @@ def train_one_epoch(model, optimizer, train_loader, model_func, lr_scheduler, ac
         optimizer.zero_grad()
         # breakpoint()
         loss, tb_dict, disp_dict = model_func(model, batch)
+        # A non-finite loss means the forward pass produced inf/NaN. Even one such step leaves NaN in the BatchNorm
+        # running statistics, which evaluation uses, so the run cannot recover (training itself may look fine again
+        # because train mode normalises with batch statistics). Stop now instead of training on for hours.
+        # (fp16 GradScaler overflow is in the gradients, not the loss, and is still handled by scaler.step.)
+        if not torch.isfinite(loss).all():
+            raise FloatingPointError('non-finite training loss at iteration %d (lr %.3g): %s. Stopping: the BatchNorm '
+                                     'running statistics are now corrupted. Fix the cause (e.g. --amp none) and '
+                                     'retrain under a new tag, or delete this run\'s checkpoints first.'
+                                     % (accumulated_iter, cur_lr, tb_dict))
 
         if scaler is not None:
             # fp16: scale the loss so small gradients survive, unscale before clipping, skip steps with inf/NaN.
