@@ -9,11 +9,13 @@ except ImportError:
 from .centerpoint_waymo import CenterPointPC
 from .centerpoint_single import CenterPointSingle
 from .voxelnext_single import VoxelNeXtSingle
+from .hednet_single import HEDNetSingle
 from .anchor_kitti import ANCHORKITTI
 __all__ = {
     'CenterPointPC': CenterPointPC,
     'CenterPointSingle': CenterPointSingle,
     'VoxelNeXtSingle': VoxelNeXtSingle,
+    'HEDNetSingle': HEDNetSingle,
     'ANCHORKITTI': ANCHORKITTI,
 }
 
