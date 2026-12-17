@@ -7,12 +7,14 @@ This repo already has an older CenterHead (centerpoint_head.py) whose _topk / de
 branch differently, and the CenterPoint+LoGoHead runs depend on them. So this file carries its own copies of the
 HEDNet versions instead of changing the shared utilities. Parameter names and computation are the authors'.
 
-Changes from the original, none of which change what the model computes:
+Changes from the original (only the IoU-target guard can change a value, and only where the original gives NaN):
 - Without a 'vel' entry in HEAD_ORDER, gt_boxes are cut to (x, y, z, dx, dy, dz, heading, class) before target
   assignment: DSERT-RoLL labels carry two extra (all-zero) velocity columns the head has no output for (the
   original would copy them into the regression targets and fail on the shape). Same as voxelnext_head.py.
 - The IoU-branch target IoU(prediction, its GT box) uses boxes_iou3d_gpu(...).diagonal() (voxelnext_head.aligned_iou3d),
   because this repo's compiled iou3d_nms op has no paired_boxes_overlap_bev_gpu. Same values.
+- IoU-branch target: predicted box sizes clamped to [1 cm, 150 m] and NaN targets set to IoU 0 (see
+  calculate_iou_loss_centerhead). Only changes targets that would otherwise be NaN or near 0; no gradient flows there.
 - `//` on index tensors is written torch.div(..., rounding_mode='floor') (same values; avoids the deprecation warning).
 """
 import copy
@@ -168,7 +170,15 @@ def calculate_iou_loss_centerhead(iou_preds, batch_box_preds, mask, ind, gt_boxe
     selected_iou_preds = centernet_utils._transpose_and_gather_feat(iou_preds, ind)[mask]
 
     selected_box_preds = centernet_utils._transpose_and_gather_feat(batch_box_preds, ind)[mask]
+    # Guard (not in the original): the target is built from detached predictions with dim = exp(raw). During a loss
+    # spike around the LR peak a raw dim can leave fp32's exp range, giving an inf or 0 box size, and the IoU kernel then
+    # returns NaN (hed_livox_s2, fp32, iteration 1830: hm and loc losses finite, iou_loss NaN), which stops the run.
+    # Box sizes are clamped to [1 cm, 150 m] (IoU with any real box is ~0 at those limits, so ordinary targets are
+    # unchanged) and a remaining NaN target counts as IoU 0. The target carries no gradient, so the model is unaffected.
+    selected_box_preds = selected_box_preds.clone()
+    selected_box_preds[:, 3:6] = selected_box_preds[:, 3:6].clamp(min=0.01, max=150.0)
     iou_target = aligned_iou3d(selected_box_preds[:, 0:7], gt_boxes[mask][:, 0:7]).view(-1)
+    iou_target = torch.nan_to_num(iou_target, nan=0.0, posinf=0.0, neginf=0.0).clamp(0.0, 1.0)
     iou_target = iou_target * 2 - 1  # [0, 1] ==> [-1, 1]
 
     loss = F.l1_loss(selected_iou_preds.view(-1), iou_target, reduction='sum')
